@@ -1,3 +1,5 @@
+![Ajitani Hifumi (Racing) wallpaper preview](assets/loading.jpg)
+
 # Ajitani Hifumi (Racing)
 
 A Blue Archive web wallpaper for Wallpaper Engine.

@@ -732,7 +732,7 @@ function init() {
 	syncCanvasSize(canvas, window.innerWidth, window.innerHeight, renderScale);
 	syncCanvasSize(overlay, window.innerWidth, window.innerHeight, renderScale);
 
-	let config = { alpha: false, premultipliedAlpha: false, antialias: true, powerPreference: 'high-performance' };
+	let config = { alpha: false, premultipliedAlpha: false, antialias: true, stencil: true, powerPreference: 'high-performance' };
 	gl = canvas.getContext('webgl', config) || canvas.getContext('experimental-webgl', config);
 	if (!gl) {
 		alert('WebGL is unavailable.');
@@ -740,7 +740,12 @@ function init() {
 	}
 
 	// Create a simple shader, mesh, model-view-projection matrix, SkeletonRenderer, and AssetManager.
-	shader = spine.Shader.newTwoColoredTextured(gl);
+	const texturedShader = spine.Shader.newTwoColoredTextured(gl);
+	shader = new spine.Shader(gl, texturedShader.getVertexShaderSource(), texturedShader.getFragmentSource()
+		.replace('uniform sampler2D u_texture;', 'uniform sampler2D u_texture;\nuniform bool u_sunlightMask;')
+		.replace('vec4 texColor = texture2D(u_texture, v_texCoords);',
+			'vec4 texColor = texture2D(u_texture, v_texCoords);\n	if (u_sunlightMask && texColor.a < 0.5) discard;'));
+	texturedShader.dispose();
 	batcher = new spine.PolygonBatcher(gl);
 	mvp.ortho2d(0, 0, canvas.width - 1, canvas.height - 1);
 	skeletonRenderer = new spine.SkeletonRenderer(gl);
@@ -952,6 +957,12 @@ function loadSpineData(binaryPath, atlasPath, premultipliedAlpha) {
 	skeletonBinary.scale = 1;
 	let skeletonData = skeletonBinary.readSkeletonData(assetManager.get(binaryPath));
 	let skeleton = new spine.Skeleton(skeletonData);
+	const sunlight = {
+		backgroundStart: skeletonData.findSlot('BG_Tank_Light_01_01').index,
+		characterStart: skeletonData.findSlot('light_B_Hair_19').index,
+		backgroundMask: skeletonData.findSlot('BG_Clipping_area').index,
+		characterMask: skeletonData.findSlot('Cha_Clipping_area').index,
+	};
 	let bounds = calculateSetupPoseBounds(skeleton);
 
 	// Create an AnimationState, and set the initial animation in looping mode.
@@ -960,7 +971,7 @@ function loadSpineData(binaryPath, atlasPath, premultipliedAlpha) {
 	let animationState = new spine.AnimationState(animationStateData);
 
 	// Pack everything up and return to caller.
-	return { skeleton: skeleton, state: animationState, bounds: bounds, premultipliedAlpha: premultipliedAlpha };
+	return { skeleton: skeleton, state: animationState, bounds: bounds, premultipliedAlpha: premultipliedAlpha, sunlight };
 }
 
 function calculateSetupPoseBounds(skeleton) {
@@ -988,6 +999,40 @@ function updateLensflareOpacity() {
 	}
 }
 
+function drawSunlitSkeleton(skeleton, sunlight) {
+	const { backgroundStart, characterStart, backgroundMask, characterMask } = sunlight;
+
+	// The model provides animated stencil meshes for the background and character light layers.
+	gl.enable(gl.STENCIL_TEST);
+	gl.colorMask(false, false, false, false);
+	gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE);
+	shader.setUniformi('u_sunlightMask', 1);
+	gl.stencilMask(1);
+	gl.stencilFunc(gl.ALWAYS, 1, 1);
+	skeletonRenderer.draw(batcher, skeleton, backgroundMask, backgroundMask);
+	batcher.flush();
+	gl.stencilMask(2);
+	gl.stencilFunc(gl.ALWAYS, 2, 2);
+	skeletonRenderer.draw(batcher, skeleton, characterMask, characterMask);
+	batcher.flush();
+
+	shader.setUniformi('u_sunlightMask', 0);
+	gl.colorMask(true, true, true, true);
+	gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+	gl.stencilFunc(gl.ALWAYS, 0, 0);
+	skeletonRenderer.draw(batcher, skeleton, -1, backgroundStart - 1);
+	batcher.flush();
+	gl.stencilFunc(gl.EQUAL, 1, 1);
+	skeletonRenderer.draw(batcher, skeleton, backgroundStart, characterStart - 1);
+	batcher.flush();
+	gl.stencilFunc(gl.EQUAL, 2, 2);
+	skeletonRenderer.draw(batcher, skeleton, characterStart, backgroundMask - 1);
+	batcher.flush();
+	gl.disable(gl.STENCIL_TEST);
+	gl.stencilMask(0xff);
+	skeletonRenderer.draw(batcher, skeleton, characterMask + 1);
+}
+
 function render() {
     let now = Date.now() / 1000;
     let delta = now - lastFrameTime;
@@ -995,7 +1040,7 @@ function render() {
     lastFrameTime = now;
 
     gl.clearColor(bufferColor[0], bufferColor[1], bufferColor[2], 1);
-    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
 
     // Only render if spineData is available
     if (spineData) {
@@ -1023,7 +1068,7 @@ function render() {
         // Start the batch and tell the SkeletonRenderer to render the active skeleton.
         batcher.begin(shader);
         skeletonRenderer.premultipliedAlpha = premultipliedAlpha;
-        skeletonRenderer.draw(batcher, skeleton);
+        drawSunlitSkeleton(skeleton, spineData.sunlight);
         batcher.end();
 
         shader.unbind();
